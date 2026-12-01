@@ -662,9 +662,6 @@
       const [isDSearchFocused, setIsDSearchFocused] = useState(false);
       const [isMSearchFocused, setIsMSearchFocused] = useState(false);
 
-      // 用于记录选项视觉平移（FLIP动画）的真实 DOM 节点与坐标缓存
-      const optionRefs = useRef({});
-      const prevPositionsRef = useRef({});
 
       // --- 2. 实时数据与派生状态计算（挪至上游，彻底消除暂存死区 ReferenceError） ---
       const answeredIds = Object.keys(answers).map(Number);
@@ -719,20 +716,32 @@
       // 切题时清空未提交的多选勾选，防止上一题的选择残留到下一题
       useEffect(() => { setLocalMultiSelect([]); }, [qObj ? qObj.id : null]);
 
-      // 选项随机乱序处理器（加上 hasAnswered 监听，答题完瞬间触发回正）
+      // 选项随机乱序：每题一份稳定乱序，答题后保持原位不再回正；
+      // 正确答案与解析中的选项字母按当前显示位置动态换算（见 letterMap / remapLetters）
       const shuffledOptions = React.useMemo(() => {
         if (!qObj || !qObj.o) return [];
-        if (hasAnswered) {
-          return qObj.o.map((optText, index) => ({
-            text: optText,
-            originalLetter: OPTION_KEYS[index]
-          }));
-        }
         return qObj.o.map((optText, index) => ({
           text: optText,
           originalLetter: OPTION_KEYS[index]
         })).sort(() => Math.random() - 0.5);
-      }, [qObj?.id, hasAnswered]);
+      }, [qObj?.id]);
+
+      // 原始字母 -> 当前显示位置字母
+      const letterMap = {};
+      shuffledOptions.forEach((opt, idx) => { letterMap[opt.originalLetter] = OPTION_KEYS[idx]; });
+      const displayAnswer = qObj ? qObj.a.split(",").map((l) => letterMap[l] || l).sort().join(",") : "";
+      // 把解析里独立出现的选项字母（A-D）换算成显示字母；嵌在英文单词/型号里的字母（如 C919、B-52、AI）不动
+      const remapLetters = (text) => {
+        if (!text) return text;
+        return text.replace(/[A-D]/g, (ch, offset, str) => {
+          const prev = offset > 0 ? str[offset - 1] : "";
+          const next = offset + 1 < str.length ? str[offset + 1] : "";
+          const next2 = offset + 2 < str.length ? str[offset + 2] : "";
+          if (/[A-Za-z0-9]/.test(prev) || /[A-Za-z0-9]/.test(next)) return ch;
+          if (next === "-" && /[0-9]/.test(next2)) return ch;
+          return letterMap[ch] || ch;
+        });
+      };
 
       const formatDuration = (totalSecs) => {
         const hours = Math.floor(totalSecs / 3600);
@@ -759,40 +768,6 @@
       };
 
       // --- 3. 生命周期与副作用监听（Effects）区域统一收拢 ---
-      React.useLayoutEffect(() => {
-        if (!hasAnswered) {
-          const rects = {};
-          OPTION_KEYS.forEach(letter => {
-            const el = optionRefs.current[letter];
-            if (el) rects[letter] = el.getBoundingClientRect();
-          });
-          prevPositionsRef.current = rects;
-        } else if (hasAnswered && prevPositionsRef.current && Object.keys(prevPositionsRef.current).length > 0) {
-          OPTION_KEYS.forEach(letter => {
-            const el = optionRefs.current[letter];
-            const first = prevPositionsRef.current[letter]; 
-              if (el && first) {
-                const last = el.getBoundingClientRect(); 
-                const deltaX = first.left - last.left;
-                const deltaY = first.top - last.top;
-                if (deltaX !== 0 || deltaY !== 0) {
-                  el.style.transition = 'none';
-                  el.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
-                  
-                  // 💡 关键修复：显式读取 offsetHeight 强制引发同步重绘 (Forced Reflow)
-                  // 这样能死死卡住移动端引擎的批处理，确保它识别到最初的平移偏移量
-                  void el.offsetHeight; 
-                  
-                  requestAnimationFrame(() => {
-                    el.style.transition = 'transform 0.45s cubic-bezier(0.25, 1, 0.5, 1)';
-                    el.style.transform = 'translate(0, 0)';
-                  });
-                }
-              }
-          });
-          prevPositionsRef.current = {};
-        }
-      }, [hasAnswered, qObj?.id]);
 
       useEffect(() => {
         const allAnswered = totalQuestions > 0 && activeQuestionPool.every(q => answers[q.id] !== undefined);
@@ -1797,8 +1772,6 @@
                                 <button 
                                   // 核心修复1：恢复稳定的唯一标识 key，确保 React 复用原生 DOM 实例而不是销毁重建
                                   key={originalLetter} 
-                                  // 核心修复2：绑定原本遗漏的 ref 引用，让顶部的 useLayoutEffect 成功抓取到物理坐标网格
-                                  ref={el => optionRefs.current[originalLetter] = el}
                                   disabled={hasAnswered} 
                                   onClick={() => handleSelectOption(originalLetter, qObj.id)} 
                                   className={`${btnStyle} group text-left flex items-start`}
@@ -1837,11 +1810,11 @@
                                     <Icon name={statusIcon} className={`w-4 h-4 md:w-4.5 md:h-4.5 ${iconColor}`} />
                                     <span>{statusText}</span>
                                   </div>
-                                  <span className="text-slate-600 font-semibold">正确答案: <strong className="text-green-600 text-base md:text-lg font-mono font-bold pl-1">{qObj.a}</strong></span>
+                                  <span className="text-slate-600 font-semibold">正确答案: <strong className="text-green-600 text-base md:text-lg font-mono font-bold pl-1">{displayAnswer}</strong></span>
                                 </div>
                                 <div className="text-[13px] md:text-base lg:text-lg text-slate-600 leading-relaxed font-sans pt-1 border-t border-slate-200/40">
                                   <strong className="text-slate-900 font-bold block mb-1">解析：</strong>
-                                  <FormattedText text={qObj.e} />
+                                  <FormattedText text={remapLetters(qObj.e)} />
                                 </div>
                               </div>
                             );
