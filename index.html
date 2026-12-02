@@ -2833,6 +2833,23 @@ function App() {
   const [localMultiSelect, setLocalMultiSelect] = useState([]);
   const [forcedMistakes, setForcedMistakes] = useState([]);
   const [starredQuestions, setStarredQuestions] = useState([]);
+  const [autoNext, setAutoNext] = useState(() => {
+    try {
+      return localStorage.getItem("ai_quiz_auto_next_v1") !== "0";
+    } catch (e) {
+      return true;
+    }
+  });
+  const [autoNextTick, setAutoNextTick] = useState(0);
+  const toggleAutoNext = () => {
+    setAutoNext(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem("ai_quiz_auto_next_v1", next ? "1" : "0");
+      } catch (e) {}
+      return next;
+    });
+  };
   const [reviewMode, setReviewMode] = useState(false);
   const [reviewQuestionIds, setReviewQuestionIds] = useState([]);
   const [reviewSeqIndex, setReviewSeqIndex] = useState(0);
@@ -2931,6 +2948,59 @@ function App() {
       if (next === "-" && /[0-9]/.test(next2)) return ch;
       return letterMap[ch] || ch;
     });
+  };
+
+  // 解析呈现：⚠️ 更正句单独成警示条；逐项式解析加粗正确项那一段，
+  // 其他解析加粗第一句（结论先行）。correct 为显示口径的正确字母串。
+  const ExplanationBlock = ({
+    text,
+    correct
+  }) => {
+    if (!text) return null;
+    let warn = null;
+    let body = text;
+    if (body.startsWith("⚠️")) {
+      const i = body.indexOf("。");
+      if (i > 0 && i < 70) {
+        warn = body.slice(0, i + 1);
+        body = body.slice(i + 1);
+      }
+    }
+    const correctSet = new Set((correct || "").split(",").map(s => s.trim()).filter(Boolean));
+    const segs = body.match(/[^；。]+[；。]?/g) || [body];
+    const lettered = segs.filter(p => /^[A-D]\s/.test(p.trim())).length;
+    let content;
+    if (segs.length >= 2 && lettered >= 2) {
+      content = segs.map((p, idx) => {
+        const m = p.trim().match(/^([A-D])\s/);
+        const isCorr = !!(m && correctSet.has(m[1]));
+        return isCorr ? /*#__PURE__*/React.createElement("strong", {
+          key: idx,
+          className: "text-slate-900 font-bold"
+        }, /*#__PURE__*/React.createElement(FormattedText, {
+          text: p
+        })) : /*#__PURE__*/React.createElement(FormattedText, {
+          key: idx,
+          text: p
+        });
+      });
+    } else {
+      const j = body.indexOf("。");
+      const head = j > 0 ? body.slice(0, j + 1) : body;
+      const tail = j > 0 ? body.slice(j + 1) : "";
+      content = /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("strong", {
+        className: "text-slate-900 font-bold"
+      }, /*#__PURE__*/React.createElement(FormattedText, {
+        text: head
+      })), tail ? /*#__PURE__*/React.createElement(FormattedText, {
+        text: tail
+      }) : null);
+    }
+    return /*#__PURE__*/React.createElement("span", null, warn ? /*#__PURE__*/React.createElement("span", {
+      className: "block bg-amber-50 border border-amber-300/70 text-amber-800 rounded-lg px-2.5 py-1.5 font-bold mb-1.5"
+    }, /*#__PURE__*/React.createElement(FormattedText, {
+      text: warn
+    })) : null, content);
   };
   const formatDuration = totalSecs => {
     const hours = Math.floor(totalSecs / 3600);
@@ -3082,6 +3152,9 @@ function App() {
         ...prev,
         [questionId]: optKey
       }));
+      if (qItem && qItem.a === optKey) {
+        setAutoNextTick(n => n + 1);
+      }
       if (qItem && qItem.a !== optKey) {
         setStarredQuestions(prev => prev.filter(id => id !== questionId));
       }
@@ -3099,6 +3172,9 @@ function App() {
       [questionId]: formattedAnswer
     }));
     const qItem = QUESTIONS_DATA.find(q => q.id === questionId);
+    if (qItem && qItem.a === formattedAnswer) {
+      setAutoNextTick(n => n + 1);
+    }
     if (qItem && qItem.a !== formattedAnswer) {
       setStarredQuestions(prev => prev.filter(id => id !== questionId));
     }
@@ -3177,6 +3253,13 @@ function App() {
       setCurrentPathIndex(newPath.length - 1);
     }
   };
+  React.useEffect(() => {
+    if (!autoNext || autoNextTick === 0) return;
+    const t = setTimeout(() => {
+      handleNextQuestion();
+    }, 1100);
+    return () => clearTimeout(t);
+  }, [autoNextTick, qObj?.id, autoNext]);
   const handleNextQuestion = () => {
     if (showCompletionPage) return; // 已显式通关时阻断
     setLocalMultiSelect([]);
@@ -3936,7 +4019,14 @@ function App() {
     className: "flex items-center gap-1.5 shrink-0"
   }, /*#__PURE__*/React.createElement("span", {
     className: "text-xs md:text-sm font-mono text-slate-500 font-medium"
-  }, showCompletionPage ? "" : isReview ? `重刷：第 ${reviewSeqIndex + 1} 题 / 共 ${reviewQuestionPool.length} 题` : isSeq ? `第 ${seqIndex + 1} 题 / 共 ${totalQuestions} 题` : `进度: 第 ${currentPathIndex + 1} 题 (No.${qObj.id})`), isReview ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, showCompletionPage ? "" : isReview ? `重刷：第 ${reviewSeqIndex + 1} 题 / 共 ${reviewQuestionPool.length} 题` : isSeq ? `第 ${seqIndex + 1} 题 / 共 ${totalQuestions} 题` : `进度: 第 ${currentPathIndex + 1} 题 (No.${qObj.id})`), /*#__PURE__*/React.createElement("button", {
+    onClick: toggleAutoNext,
+    className: `inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg text-[11px] md:text-xs font-bold transition-all cursor-pointer active:scale-95 border ${autoNext ? "bg-indigo-600 border-indigo-600 text-white" : "bg-white border-slate-300 text-slate-500"}`,
+    title: "答对后自动跳到下一题（答错停留看解析）；点此开关"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "chevron-right",
+    className: "w-3.5 h-3.5"
+  }), /*#__PURE__*/React.createElement("span", null, "自动跳")), isReview ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: () => handleMarkStar(qObj.id)
     // 修改：统一改为仅在显示恭喜页面时硬性禁用此功能
     ,
@@ -4079,8 +4169,9 @@ function App() {
       className: "text-[13px] md:text-base lg:text-lg text-slate-600 leading-relaxed font-sans pt-1 border-t border-slate-200/40"
     }, /*#__PURE__*/React.createElement("strong", {
       className: "text-slate-900 font-bold block mb-1"
-    }, "解析："), /*#__PURE__*/React.createElement(FormattedText, {
-      text: remapLetters(qObj.e)
+    }, "解析："), /*#__PURE__*/React.createElement(ExplanationBlock, {
+      text: remapLetters(qObj.e),
+      correct: displayAnswer
     })));
   })())), /*#__PURE__*/React.createElement("div", {
     className: "px-3 py-2.5 md:px-5 md:py-4 bg-slate-50 border-t border-slate-100 flex flex-row items-center gap-1.5 md:gap-3 shrink-0"
@@ -4186,11 +4277,12 @@ function App() {
         text: opt
       }));
     })), /*#__PURE__*/React.createElement("div", {
-      className: "bg-white p-2.5 md:p-4 rounded-lg border border-rose-100/50 text-[11px] md:text-sm lg:text-base text-[#475569] leading-relaxed"
+      className: "bg-white p-2.5 md:p-4 rounded-lg border border-rose-100/50 text-[13px] md:text-sm lg:text-base text-[#475569] leading-relaxed"
     }, /*#__PURE__*/React.createElement("strong", {
-      className: "text-slate-950 font-semibold block mb-0.5 text-[11px] md:text-sm lg:text-base"
-    }, "教材考点必读解析："), /*#__PURE__*/React.createElement(FormattedText, {
-      text: item.e
+      className: "text-slate-950 font-semibold block mb-0.5 text-[13px] md:text-sm lg:text-base"
+    }, "教材考点必读解析："), /*#__PURE__*/React.createElement(ExplanationBlock, {
+      text: item.e,
+      correct: item.a
     }))), /*#__PURE__*/React.createElement("div", {
       className: "flex items-center justify-between pt-2 border-t border-rose-100/45 mt-1"
     }, /*#__PURE__*/React.createElement("span", {
