@@ -3256,6 +3256,7 @@ function App() {
   React.useEffect(() => {
     if (!autoNext || autoNextTick === 0) return;
     const t = setTimeout(() => {
+      setAutoNextTick(0);
       handleNextQuestion();
     }, 1100);
     return () => clearTimeout(t);
